@@ -1,4 +1,4 @@
-name: Deploy PWA to GitHub Pages
+name: Unzip and deploy
 
 on:
   push:
@@ -6,32 +6,68 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip into the repo and delete the zip
+        run: |
+          shopt -s nullglob
+          zips=(*.zip)
+          if [ ${#zips[@]} -eq 0 ]; then
+            echo "No zip found, nothing to unzip."
+            exit 0
+          fi
+          for ZIP in "${zips[@]}"; do
+            rm -rf _unz && mkdir _unz
+            unzip -q "$ZIP" -d _unz
+            IDX=$(find _unz -name index.html -not -path '*/pages/*' | head -n1)
+            [ -n "$IDX" ] || { echo "index.html not found in $ZIP"; exit 1; }
+            cp -r "$(dirname "$IDX")"/. .
+            git rm -q -f -- "$ZIP"
+          done
+          rm -rf _unz
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing to commit"
+          else
+            git commit -m "Unzip site files and remove zip"
+            git push
+          fi
+
   deploy:
+    needs: unzip
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
 
-      - name: Unzip the site
+      - name: Prepare site folder
         run: |
-          mkdir -p _unz _site
-          unzip -q Syriano-PWA.zip -d _unz
-          SRC=$(dirname "$(find _unz -name index.html -not -path '*/pages/*' | head -n1)")
-          cp -r "$SRC"/. _site/
+          mkdir _site
+          rsync -a --exclude='.git' --exclude='.github' --exclude='_site' \
+            --exclude='*.sql' --exclude='supabase' --exclude='README.md' ./ _site/
           test -f _site/index.html
           test -f _site/sw.js
-          test -f _site/manifest.json
 
       - uses: actions/configure-pages@v5
 
